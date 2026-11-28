@@ -1,0 +1,57 @@
+{
+  "description": "Fixed parameters of the geometric index, estimated on the development set (174 sides). Values are stored at full precision; Appendix Table 2 shows them rounded to 4 decimals.",
+  "n_development_sides": 174,
+  "measurements": [
+    {
+      "name": "minimum_distance",
+      "column": "d_min_mm",
+      "unit": "mm",
+      "c": -1,
+      "mean": 0.5178668504858616,
+      "sd": 1.0485052874872278,
+      "pc1_coefficient": 0.3580841364649398
+    },
+    {
+      "name": "contact_area",
+      "column": "contact_area_mm2",
+      "unit": "mm^2",
+      "c": 1,
+      "mean": 10.059420826526807,
+      "sd": 11.272473415053133,
+      "pc1_coefficient": 0.444086869437738
+    },
+    {
+      "name": "stenosis",
+      "column": "stenosis_pct",
+      "unit": "%",
+      "c": 1,
+      "mean": 24.85112495968552,
+      "sd": 19.279496022145796,
+      "pc1_coefficient": 0.444080459751717
+    },
+    {
+      "name": "flattening",
+      "column": "flattening_pct",
+      "unit": "%",
+      "c": 1,
+      "mean": 25.73791193477526,
+      "sd": 19.570755760711247,
+      "pc1_coefficient": 0.5013171979235593
+    },
+    {
+      "name": "deflection",
+      "column": "deflection_deg",
+      "unit": "degrees",
+      "c": 1,
+      "mean": 17.104278615781897,
+      "sd": 8.430031138334785,
+      "pc1_coefficient": 0.4754326618333262
+    }
+  ],
+  "sd_definition": "population standard deviation (ddof=0) of the development set",
+  "s_pc1": 1.804315551520313,
+  "pc1_explained_variance": 0.6511109218916106,
+  "cutoff": 0.54,
+  "positive_if": "index >= cutoff",
+  "formula": "u_j = c_j*(x_j - mean_j)/sd_j; z = sum_j(pc1_coefficient_j*u_j)/s_pc1; index = exp(z) if z < 0 else z + 1"
+}
