@@ -185,7 +185,3 @@ Notes:
 The CBCT images and clinical data analyzed in the study are not publicly available because they
 are patient data collected retrospectively without consent for data sharing. This repository
 contains no patient images, measurements, or identifiers; the example file is synthetic.
-
-## Citation
-
-Citation information will be added after publication.
