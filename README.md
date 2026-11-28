@@ -59,6 +59,16 @@ examples/
   synthetic_expected.csv      expected output of score_index.py for that input
 ```
 
+The `geometry/` folder is organized by processing step:
+
+| Folder or file | Role |
+|---|---|
+| `measure_variables.py` | Runs all steps for one side and returns the five measurements, the quality check, and the index (calculated with `index/score_index.py`). |
+| `quality_check/` | Prepares the final masks: checks that both masks are nonempty and binary, keeps the largest 26-connected component of the third molar, assigns voxels overlapping the canal to the canal, and selects the canal component that touches (or is closest to) the third molar. After the measurements, checks that this canal component extends far enough along the centerline around the third molar and that the cross-sections could be calculated; if not, the index is not calculated and a message asks for the masks to be checked. |
+| `coordinates/` | Reads the two masks, reorients them to LPS, checks that they share one axis-aligned voxel grid, crops the grid around the masks, and converts voxel indices to physical (mm) coordinates and back. |
+| `centerline/` | Builds the canal centerline: a minimum-cost path through the canal mask, smoothed into a C1 curve that stays inside the canal, and the position s along it (0 at the reference point, positive proximally). |
+| `measurements/` | Calculates the five measurements: minimum distance, contact area (with the contact region and reference point), canal cross-sections with stenosis and flattening, and deflection. |
+
 ## Installation
 
 Developed with Python 3.11 and the package versions in `requirements.txt`.
