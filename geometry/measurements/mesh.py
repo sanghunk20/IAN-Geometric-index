@@ -1,10 +1,9 @@
-"""Marching-cubes surfaces, voxel-to-physical coordinates, and triangle areas."""
-from __future__ import annotations
+"""Marching-cubes surface meshes and triangle areas."""
+
 
 import numpy as np
 from skimage.measure import marching_cubes
-from molar_select import largest_cc
-CANAL = 5
+
 
 def surf(mask, sp_zyx):
     """Marching-cubes surface vertices (mm, (z, y, x)) and faces."""
@@ -19,13 +18,6 @@ def surf(mask, sp_zyx):
         return (None, None)
     return (v + (lo - 1) * np.array(sp_zyx), f)
 
-def phys(idx_zyx, img):
-    """Voxel indices (z, y, x) to physical LPS coordinates (x, y, z)."""
-    D = np.array(img.GetDirection()).reshape(3, 3)
-    o = np.array(img.GetOrigin())
-    sp = np.array(img.GetSpacing())
-    ijk = idx_zyx[:, ::-1].astype(float)
-    return o + ijk * sp @ D.T
 
 def v_edge(f, v):
     a = v[f[:, 1]] - v[f[:, 0]]

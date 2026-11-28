@@ -1,10 +1,14 @@
-"""Minimum-cost path through the canal mask (centerline before smoothing)."""
-from __future__ import annotations
+"""Minimum-cost path through the canal mask (the centerline before smoothing)."""
 
-import numpy as np, pandas as pd, SimpleITK as sitk
+
+import numpy as np
 from scipy import ndimage
 from skimage.graph import MCP_Geometric
-from align_stage3 import END_CAP_MM, phys
+from coordinates.conversion import voxel_to_physical_path
+
+
+END_CAP_MM = 1.5
+
 
 def raw_path(mask_a, img, P_c, seg_r):
     """Physical coordinates of the minimum-cost path through the canal mask (before smoothing)."""
@@ -13,7 +17,7 @@ def raw_path(mask_a, img, P_c, seg_r):
     idx_all = np.argwhere(mask_a)
     if len(idx_all) < 8:
         raise ValueError('centerline: lumen component has fewer than 8 voxels')
-    pts_all = phys(idx_all, img)
+    pts_all = voxel_to_physical_path(idx_all, img)
     within = np.linalg.norm(pts_all - P_c, axis=1) <= seg_r
     idx = idx_all[within]
     if len(idx) < 8:
@@ -41,4 +45,4 @@ def raw_path(mask_a, img, P_c, seg_r):
     path = np.array(mc.traceback(B), float)
     if len(path) < 8:
         raise ValueError('centerline: lumen path shorter than 8 voxels')
-    return phys(path + lo, img)
+    return voxel_to_physical_path(path + lo, img)

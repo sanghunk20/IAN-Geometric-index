@@ -1,20 +1,23 @@
-"""Smooth (C1) canal centerline constrained to stay inside the canal mask."""
-from __future__ import annotations
+"""Smooth (C1) canal centerline that stays inside the canal mask."""
+
 
 import numpy as np
 from scipy import ndimage
 from scipy.spatial import cKDTree
 from skimage.graph import MCP_Geometric
-import concepts as C
-from check_centerline_smoothing import raw_path
-from lumen_curve_guard import LumenGuard
+from coordinates.conversion import voxel_to_physical
+from centerline.minimum_cost_path import raw_path
+from centerline.canal_guard import LumenGuard
+
+
 SMOOTH_PASSES = 16
 ROUNDING_FRACTION = 0.8
+
 
 def connect(points, mask, img, guard):
     """Use interior chords; if one is unsafe, route through face-connected voxels."""
     idx = np.argwhere(mask)
-    physical = C.phys(idx, img)
+    physical = voxel_to_physical(idx, img)
     tree = cKDTree(physical)
     lo = np.maximum(idx.min(0) - 1, 0)
     hi = np.minimum(idx.max(0) + 2, mask.shape)
@@ -42,7 +45,7 @@ def connect(points, mask, img, guard):
         distance, _ = solver.find_costs([a], [b])
         if not np.isfinite(distance[b]):
             raise ValueError('Lumen has no face-connected interior route between path nodes')
-        route = C.phys(np.asarray(solver.traceback(b)) + lo, img)
+        route = voxel_to_physical(np.asarray(solver.traceback(b)) + lo, img)
         for p in np.vstack([route, end]):
             if np.linalg.norm(p - answer[-1]) > 1e-05:
                 if not guard.line_inside(answer[-1], p):
@@ -50,6 +53,7 @@ def connect(points, mask, img, guard):
                 answer.append(p)
         bridges += 1
     return (np.asarray(answer), bridges)
+
 
 def smooth_inside(points, guard):
     result = points.copy()
@@ -61,6 +65,7 @@ def smooth_inside(points, guard):
             if guard.line_inside(result[i - 1], p) and guard.line_inside(p, result[i + 1]):
                 result[i] = p
     return result
+
 
 def rounded_curve(points, guard):
     delta = np.diff(points, axis=0)
@@ -101,12 +106,13 @@ def rounded_curve(points, guard):
         np.testing.assert_allclose(left, right, atol=1e-08, rtol=1e-08)
     return ((knots, coefficients.T, 3), dict(primitives=len(primitives), minimum_node_clearance_mm=min((guard.clearance(p) for p in points)), continuous_containment_certified=True, C1_join_check=True))
 
+
 def build(mask, img, pc, return_info=False):
     labels, n_components = ndimage.label(mask, ndimage.generate_binary_structure(3, 1))
     original_voxels = int(mask.sum())
     if n_components > 1:
         indices = np.argwhere(mask)
-        near = indices[np.argmin(np.linalg.norm(C.phys(indices, img) - pc, axis=1))]
+        near = indices[np.argmin(np.linalg.norm(voxel_to_physical(indices, img) - pc, axis=1))]
         mask = labels == labels[tuple(near)]
     guard = LumenGuard(mask, img)
     raw = raw_path(mask, img, pc, 10000.0)

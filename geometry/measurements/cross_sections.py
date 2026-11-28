@@ -1,20 +1,24 @@
-"""Canal cross-sections perpendicular to the centerline: area and minor-to-major axis ratio."""
-from __future__ import annotations
+"""Canal cross-sections perpendicular to the centerline every 0.3 mm: area and minor-to-major axis ratio."""
+
 
 import numpy as np
 from scipy.interpolate import splev
 from scipy.spatial import cKDTree
-import concepts as C
-import index_algorithm_prototype as X
+from measurements.mesh import surf
+from measurements.stenosis_flattening import SEC_STEP
+
+
 NEAR_MM = 9.0
+
 
 def lumen_mesh(lumen, img):
     """Canal mesh: vertices in physical coordinates (x, y, z) and triangles."""
     sp = tuple((float(v) for v in img.GetSpacing()[::-1]))
-    v, f = C.surf(lumen, sp)
+    v, f = surf(lumen, sp)
     D = np.array(img.GetDirection()).reshape(3, 3)
     assert np.allclose(D, np.eye(3))
     return (np.array(img.GetOrigin()) + v[:, ::-1], f)
+
 
 def _loops(segs_keys):
     """Link the per-triangle segments (edge key a, edge key b) into closed loops (ordered lists of edge keys)."""
@@ -45,6 +49,7 @@ def _loops(segs_keys):
             loops.append(loop)
     return loops
 
+
 def _poly_stats(xy):
     """Area (positive) and area covariance matrix of a closed polygon."""
     x, y = (xy[:, 0], xy[:, 1])
@@ -61,11 +66,13 @@ def _poly_stats(xy):
     cov = np.array([[exx - cx * cx, exy - cx * cy], [exy - cx * cy, eyy - cy * cy]])
     return (abs(A), cov)
 
+
 def _inside(xy, p=(0.0, 0.0)):
     x, y = (xy[:, 0], xy[:, 1])
     x1, y1 = (np.roll(x, -1), np.roll(y, -1))
     c = ((y > p[1]) != (y1 > p[1])) & (p[0] < (x1 - x) * (p[1] - y) / np.where(y1 - y == 0, 1e-12, y1 - y) + x)
     return bool(c.sum() % 2)
+
 
 def cut(V, F, tri_idx, c, t, R, U):
     """Cut the triangles with a plane (point c, normal t) and return the 2D coordinates of each loop."""
@@ -93,8 +100,8 @@ def cut(V, F, tri_idx, c, t, R, U):
             keys.append((e[0], e[1]))
     return [np.array([pts[k] for k in lp]) for lp in _loops(keys) if len(lp) >= 3]
 
-def section_profile_stl(tck, img, lumen, step=X.SEC_STEP):
-    from align_stage3 import rmf_frame
+
+def section_profile_stl(tck, img, lumen, step=SEC_STEP):
     V, F = lumen_mesh(lumen, img)
     tree = cKDTree(V[F].mean(1))
     uu = np.linspace(0, 1, 40000)
@@ -134,3 +141,33 @@ def section_profile_stl(tck, img, lumen, step=X.SEC_STEP):
             if np.isfinite(ev).all() and ev[0] > 0:
                 ratio[i] = float(np.sqrt(ev[0] / ev[1]))
     return dict(a=a, area=area, ratio=ratio, cs=cs, n_loops=n_loops, contains=contains)
+
+
+def _rmf_step(r_i, t_i, c_i, c_next, t_next):
+    """One double-reflection step: propagate frame axis r_i (at c_i, t_i) to c_next, t_next."""
+    v1 = c_next - c_i
+    c1 = v1 @ v1
+    rL = r_i - 2 / c1 * (v1 @ r_i) * v1 if c1 > 0 else r_i
+    v2 = t_next - (t_i - 2 / c1 * (v1 @ t_i) * v1 if c1 > 0 else t_i)
+    c2 = v2 @ v2
+    r_n = rL - 2 / c2 * (v2 @ rL) * v2 if c2 > 0 else rL
+    r_n -= r_n @ t_next * t_next
+    return r_n / np.linalg.norm(r_n)
+
+
+def rmf_frame(cs, ts, r0, k0):
+    """Rotation-minimizing frame (double reflection), anchored with r0 at s = 0 (index k0) and propagated in both directions."""
+    L = len(cs)
+    R = np.zeros((L, 3))
+    U = np.zeros((L, 3))
+    r = r0 - r0 @ ts[k0] * ts[k0]
+    r /= np.linalg.norm(r)
+    R[k0] = r
+    U[k0] = np.cross(ts[k0], r)
+    for i in range(k0, L - 1):
+        R[i + 1] = _rmf_step(R[i], ts[i], cs[i], cs[i + 1], ts[i + 1])
+        U[i + 1] = np.cross(ts[i + 1], R[i + 1])
+    for i in range(k0, 0, -1):
+        R[i - 1] = _rmf_step(R[i], ts[i], cs[i], cs[i - 1], ts[i - 1])
+        U[i - 1] = np.cross(ts[i - 1], R[i - 1])
+    return (R, U)

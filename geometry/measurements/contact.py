@@ -1,15 +1,21 @@
-"""Contact determination, contact area, reference point, centerline position, stenosis/flattening profiles, and deflection."""
-from __future__ import annotations
+"""Contact between the third molar and the canal: contact faces, contact area, and the reference point."""
+
 
 import numpy as np
 from scipy import ndimage
-from scipy.interpolate import splev, splprep
 from scipy.spatial import cKDTree
-import concepts as C
-import contact_zone_profile as Z
+from coordinates.conversion import voxel_to_physical
+from measurements.mesh import surf, v_edge
+
+
 CONTACT_RULE = 'corner_touch'
-DEFL_WIN = ((-8.0, -3.0), (3.0, 8.0))
 SURFACE_TIE_EPS_MM = 1e-07
+FLAGS = ('F0', 'D0s', 'D0x', 'S1', 'D1s', 'D1x', 'S2')
+FLAG_GAP = {'F0': 0, 'D0s': 1, 'D0x': 1, 'S1': 1, 'D1s': 1, 'D1x': 1, 'S2': 2}
+RULES = {'touch': ('F0',), 'corner_touch': ('F0', 'D0s', 'D0x'), 'straight1': ('F0', 'S1'), 'diag_slice': ('F0', 'D0s', 'S1', 'D1s'), 'diag_all': ('F0', 'D0s', 'D0x', 'S1', 'D1s', 'D1x'), 'straight2': ('F0', 'S1', 'S2')}
+_BIT = {f: 1 << i for i, f in enumerate(FLAGS)}
+RULE_BITS = {k: sum((_BIT[f] for f in v)) for k, v in RULES.items()}
+
 
 def _crop(tooth, lumen, pad=4):
     idx = np.argwhere(tooth | lumen)
@@ -17,76 +23,11 @@ def _crop(tooth, lumen, pad=4):
     hi = np.minimum(idx.max(0) + pad + 1, tooth.shape)
     return (tuple((slice(a, b) for a, b in zip(lo, hi))), lo)
 
-def contact_faces(tooth, lumen, sp_zyx):
-    """Tooth boundary faces in contact with the canal (face, edge, or vertex contact); the matching canal voxel is chosen within the neighborhood used for the contact test."""
-    return faces_for_rule(classify_faces(tooth, lumen, sp_zyx), CONTACT_RULE)
-
-def contact_area_mesh(tooth, lumen, sp_zyx):
-    """Contact area on the tooth mesh = sum of triangle area x fraction of contact vertices."""
-    return mesh_area_rule(mesh_vertex_bits(tooth, lumen, sp_zyx), CONTACT_RULE)
-
-def surf_phys(mask, img):
-    sp = tuple((float(v) for v in img.GetSpacing()[::-1]))
-    v, _ = C.surf(mask, sp)
-    D = np.array(img.GetDirection()).reshape(3, 3)
-    assert np.allclose(D, np.eye(3))
-    return np.array(img.GetOrigin()) + v[:, ::-1]
-
-def contact_point(tooth, lumen, img, faces):
-    """Reference point; delegates to contact_point_rule so that a single definition is used."""
-    return contact_point_rule(tooth, lumen, img, faces)
-
-def whole_centerline(comp, img, P_c, P_t, n_dense=40000):
-    """Canal centerline inside the canal mask with the origin (s = 0) at the projection of P_c; P_t is kept for call compatibility."""
-    tck = centerline_tck(comp, img, P_c)
-    return arc_frame(tck, P_c, n_dense=n_dense)
-
-def deflect(cl, s_grid_step=0.3):
-    """Angle between the mean tangents of the two windows along the centerline arc length s (s = 0 at the projection of the reference point P_c)."""
-    o = np.argsort(cl['dS'])
-    out = []
-    for a, b in DEFL_WIN:
-        s = np.arange(a, b + 1e-09, s_grid_step)
-        u = np.interp(s, cl['dS'][o], cl['uu'][o])
-        d1 = np.array(splev(u, cl['tck'], der=1)).T
-        if cl['flip']:
-            d1 = -d1
-        t = d1 / np.linalg.norm(d1, axis=1, keepdims=True)
-        v = t.mean(0)
-        out.append((v / np.linalg.norm(v), np.array(splev(u, cl['tck'])).T))
-    ang = float(np.degrees(np.arccos(np.clip(abs(out[0][0] @ out[1][0]), -1, 1))))
-    return (ang, out)
-
-def site(img, tf2, dent, lumen, label, tooth_rule=Z.TOOTH_RULE):
-    sp = tuple((float(v) for v in img.GetSpacing()[::-1]))
-    tooth = Z.tooth_mask(tf2, dent, lumen, label, rule=tooth_rule)
-    faces = contact_faces(tooth, lumen, sp)
-    P_t, P_c, src = contact_point(tooth, lumen, img, faces)
-    comp, _ = Z.lumen_component(lumen, P_c, img)
-    cl = whole_centerline(comp, img, P_c, P_t)
-    if len(faces['gap']):
-        _, j = cKDTree(cl['dP']).query(C.phys(faces['lum'], img))
-        sv = cl['dS'][j]
-        zone = (float(sv.min()), float(sv.max()))
-    else:
-        zone = (0.0, 0.0)
-    ang, wins = deflect(cl)
-    return dict(tooth=tooth, comp=comp, centerline_mask='lumen', tooth_rule=tooth_rule, contact_rule=CONTACT_RULE, faces=faces, P_t=P_t, P_c=P_c, src=src, cl=cl, zone=zone, contact_area_face=float(faces['area'].sum()), contact_area_mesh=contact_area_mesh(tooth, lumen, sp), deflect_deg=ang, wins=wins)
-FLAGS = ('F0', 'D0s', 'D0x', 'S1', 'D1s', 'D1x', 'S2')
-FLAG_GAP = {'F0': 0, 'D0s': 1, 'D0x': 1, 'S1': 1, 'D1s': 1, 'D1x': 1, 'S2': 2}
-RULES = {'touch': ('F0',), 'corner_touch': ('F0', 'D0s', 'D0x'), 'straight1': ('F0', 'S1'), 'diag_slice': ('F0', 'D0s', 'S1', 'D1s'), 'diag_all': ('F0', 'D0s', 'D0x', 'S1', 'D1s', 'D1x'), 'straight2': ('F0', 'S1', 'S2')}
-_BIT = {f: 1 << i for i, f in enumerate(FLAGS)}
-RULE_BITS = {k: sum((_BIT[f] for f in v)) for k, v in RULES.items()}
-SEC_STEP = 0.3
-SMOOTH_N = 5
-SEARCH_MM = 5.0
-BASE_MM = (5.0, 10.0)
-BASE_MIN_SEC = 4
-BASE_MIN_TOTAL_SEC = 5
 
 def _shift(a, off):
     """out[x] = a[x + off] (np.roll; used only on cropped arrays with a margin of at least 4 voxels)."""
     return np.roll(a, shift=tuple((-o for o in off)), axis=(0, 1, 2))
+
 
 def flag_maps(l, ax, sg):
     """Face direction n = sg * e_ax. For each outside-voxel position q, a boolean array per contact category (dict flag -> bool array)."""
@@ -108,6 +49,7 @@ def flag_maps(l, ax, sg):
         M['D0' + k] |= at(0, o)
         M['D1' + k] |= at(1, o)
     return M
+
 
 def classify_faces(tooth, lumen, sp_zyx, canal=None):
     """All tooth boundary faces with at least one contact category. Returns a dict (global indices): p, q, lum (canal voxel nearest to q),
@@ -152,6 +94,7 @@ def classify_faces(tooth, lumen, sp_zyx, canal=None):
     r['corner_lum'][corner] = corner_partners(r['q'][corner], r['axis'][corner], lumen, sp_zyx)
     return r
 
+
 def corner_partners(q, axes, lumen, sp_zyx):
     """Canal voxel physically closest to q among the 3x3 neighbors at the same face-normal position as q.
 
@@ -177,12 +120,14 @@ def corner_partners(q, axes, lumen, sp_zyx):
         result[select] = candidates[np.arange(len(choice)), choice]
     return result
 
+
 def face_gap(bits, rule):
     """Gap level of each face within the rule (smallest level among the rule categories); faces outside the rule get 99."""
     g = np.full(len(bits), 99)
     for f in RULES[rule]:
         g = np.where(bits & _BIT[f] > 0, np.minimum(g, FLAG_GAP[f]), g)
     return g
+
 
 def faces_for_rule(cf, rule):
     """Faces from classify_faces that satisfy the rule (same keys as contact_faces, plus gap)."""
@@ -194,9 +139,15 @@ def faces_for_rule(cf, rule):
     d['gap'] = face_gap(d['bits'], rule)
     return d
 
+
+def contact_faces(tooth, lumen, sp_zyx):
+    """Tooth boundary faces in contact with the canal (face, edge, or vertex contact); the matching canal voxel is chosen within the neighborhood used for the contact test."""
+    return faces_for_rule(classify_faces(tooth, lumen, sp_zyx), CONTACT_RULE)
+
+
 def mesh_vertex_bits(tooth, lumen, sp_zyx):
     """For each vertex of the tooth surface mesh (marching cubes): contact category bits of the outside voxel q, triangles, and triangle areas."""
-    st, ft = C.surf(tooth, sp_zyx)
+    st, ft = surf(tooth, sp_zyx)
     if st is None:
         return None
     bs, lo0 = _crop(tooth, lumen, pad=4)
@@ -225,8 +176,9 @@ def mesh_vertex_bits(tooth, lumen, sp_zyx):
             M = flag_maps(lum_c, a_, s_)
             for f in FLAGS:
                 vb[m] |= (M[f][tuple(qc[m].T)] * _BIT[f]).astype(np.int16)
-    area, _ = C.v_edge(ft, st)
+    area, _ = v_edge(ft, st)
     return dict(st=st, ft=ft, vbits=vb, tri_area=area)
+
 
 def mesh_area_rule(mv, rule):
     """Mesh contact area: sum of triangle area x (fraction of vertices in contact under the rule)."""
@@ -235,6 +187,25 @@ def mesh_area_rule(mv, rule):
     c = mv['vbits'] & RULE_BITS[rule] > 0
     return float((mv['tri_area'] * c[mv['ft']].mean(1)).sum())
 
+
+def contact_area_mesh(tooth, lumen, sp_zyx):
+    """Contact area on the tooth mesh = sum of triangle area x fraction of contact vertices."""
+    return mesh_area_rule(mesh_vertex_bits(tooth, lumen, sp_zyx), CONTACT_RULE)
+
+
+def surf_phys(mask, img):
+    sp = tuple((float(v) for v in img.GetSpacing()[::-1]))
+    v, _ = surf(mask, sp)
+    D = np.array(img.GetDirection()).reshape(3, 3)
+    assert np.allclose(D, np.eye(3))
+    return np.array(img.GetOrigin()) + v[:, ::-1]
+
+
+def contact_point(tooth, lumen, img, faces):
+    """Reference point; delegates to contact_point_rule so that a single definition is used."""
+    return contact_point_rule(tooth, lumen, img, faces)
+
+
 def contact_point_rule(tooth, lumen, img, f):
     """Reference point: mean of all contact faces, or, without contact, mean of the closest surface vertices.
 
@@ -242,81 +213,10 @@ def contact_point_rule(tooth, lumen, img, f):
     Without contact, each vertex of the closest vertex pairs is counted once.
     """
     if len(f['gap']):
-        return (C.phys(f['p'], img).mean(0), C.phys(f['lum'], img).mean(0), 'all_contact_faces')
+        return (voxel_to_physical(f['p'], img).mean(0), voxel_to_physical(f['lum'], img).mean(0), 'all_contact_faces')
     st = np.unique(surf_phys(tooth, img), axis=0)
     sl = np.unique(surf_phys(lumen, img), axis=0)
     d = cKDTree(sl).query(st)[0]
     reverse = cKDTree(st).query(sl)[0]
     threshold = float(d.min()) + SURFACE_TIE_EPS_MM
     return (st[d <= threshold].mean(0), sl[reverse <= threshold].mean(0), 'minimum_surface_vertices')
-
-def centerline_tck(comp, img, P_c):
-    """C1 centerline that stays inside the canal voxels and the canal mesh used for measurement."""
-    from constrained_centerline import build
-    return build(comp, img, P_c)
-
-def arc_frame(tck, reference_point, n_dense=40000):
-    """Arc length along the centerline with s = 0 at the projection of reference_point (P_c); +s points posterior-superiorly (proximal)."""
-    uu = np.linspace(0, 1, n_dense)
-    Cp = np.array(splev(uu, tck)).T
-    u0 = uu[np.argmin(np.linalg.norm(Cp - reference_point, axis=1))]
-    arc = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(Cp, axis=0), axis=1))])
-    arc -= np.interp(u0, uu, arc)
-    d0 = np.array(splev(u0, tck, der=1))
-    flip = d0 @ np.array([0, 0.4, 0.9]) < 0
-    if flip:
-        arc = -arc
-    return dict(tck=tck, uu=uu, dP=Cp, dS=arc, flip=flip, u0=float(u0), s_lo=float(arc.min()), s_hi=float(arc.max()))
-
-def moving_nanmedian(y, n=SMOOTH_N):
-    """Moving median of valid neighboring values; positions that could not be computed remain missing."""
-    h = n // 2
-    out = np.full(len(y), np.nan)
-    for i in range(len(y)):
-        if not np.isfinite(y[i]):
-            continue
-        w = y[max(i - h, 0):i + h + 1]
-        if np.isfinite(w).any():
-            out[i] = np.nanmedian(w)
-    return out
-
-def compression_one(s, y, zone, search=SEARCH_MM, base=BASE_MM, min_sec=BASE_MIN_SEC, min_total_sec=BASE_MIN_TOTAL_SEC):
-    """(1 - min[smoothed y / expected y]) x 100 within the search segment [z0 - 5, z1 + 5].
-
-    Expected values come from reference sections 5-10 mm beyond each end of the contact segment.
-    If each side has at least 1 section and the total is at least 5, all reference sections are used in an equally weighted linear regression.
-    If one side has no section and the other has at least 4, the median of that side is used. Otherwise NaN.
-    Returns dict(value, s_at, sides ('both'/'lo'/'hi'/'none'), n_lo, n_hi, value_const, baseline_method)."""
-    o = np.argsort(s)
-    s, y = (s[o], y[o])
-    ys = moving_nanmedian(y)
-    z0, z1 = zone
-    ok = np.isfinite(ys)
-    lo_b = ok & (s >= z0 - base[1]) & (s <= z0 - base[0])
-    hi_b = ok & (s >= z1 + base[0]) & (s <= z1 + base[1])
-    srch = ok & (s >= z0 - search) & (s <= z1 + search)
-    n_lo, n_hi = (int(lo_b.sum()), int(hi_b.sum()))
-    if n_lo >= 1 and n_hi >= 1 and (n_lo + n_hi >= min_total_sec):
-        sides, use = ('both', lo_b | hi_b)
-    elif n_hi == 0 and n_lo >= min_sec:
-        sides, use = ('lo', lo_b)
-    elif n_lo == 0 and n_hi >= min_sec:
-        sides, use = ('hi', hi_b)
-    else:
-        sides, use = ('none', np.zeros_like(lo_b))
-    method = 'linear_bilateral' if sides == 'both' else 'median_unilateral' if sides != 'none' else 'none'
-    res = dict(value=np.nan, s_at=np.nan, sides=sides, n_lo=n_lo, n_hi=n_hi, value_const=np.nan, n_search=int(srch.sum()), baseline_method=method, baseline_min=np.nan, baseline_max=np.nan, baseline_valid=False)
-    if sides == 'none' or not srch.any():
-        return res
-    reference_median = float(np.median(ys[use]))
-    trend = np.polyval(np.polyfit(s[use], ys[use], 1), s) if sides == 'both' else np.full(len(s), reference_median)
-    res.update(baseline_min=float(np.min(trend[srch])), baseline_max=float(np.max(trend[srch])))
-    if not np.isfinite(trend[srch]).all() or np.any(trend[srch] <= 0):
-        return res
-    res['baseline_valid'] = True
-    r = ys[srch] / trend[srch]
-    k = int(np.nanargmin(r))
-    res.update(value=float((1 - r[k]) * 100), s_at=float(s[srch][k]))
-    if np.isfinite(reference_median) and reference_median > 0:
-        res['value_const'] = float((1 - np.nanmin(ys[srch] / reference_median)) * 100)
-    return res

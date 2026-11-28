@@ -1,18 +1,19 @@
-"""Distance guard that keeps centerline points inside the canal."""
-from __future__ import annotations
+"""Tests that keep the centerline inside the canal voxels and the canal mesh."""
+
 
 import numpy as np
 from scipy import ndimage
 from scipy.spatial import cKDTree
-import concepts as C
-from align_stage3 import phys_to_arraycoord
+from coordinates.conversion import physical_to_voxel
+from measurements.mesh import surf
+
 
 class LumenGuard:
 
     def __init__(self, mask, img):
         self.mask, self.img = (mask, img)
         self.spacing = np.asarray(img.GetSpacing())[::-1]
-        vertices, faces = C.surf(mask, self.spacing)
+        vertices, faces = surf(mask, self.spacing)
         direction = np.asarray(img.GetDirection()).reshape(3, 3)
         vertices = np.asarray(img.GetOrigin()) + vertices[:, ::-1] @ direction.T
         self.tri = vertices[faces]
@@ -81,7 +82,7 @@ class LumenGuard:
         key = tuple(np.round(p, 10))
         if key in self.cache:
             return self.cache[key]
-        q = phys_to_arraycoord(np.asarray(p)[None], self.img)[0]
+        q = physical_to_voxel(np.asarray(p)[None], self.img)[0]
         i = np.floor(q + 0.5).astype(int)
         if not ((i >= 0) & (i < self.mask.shape)).all() or not self.mask[tuple(i)] or (not self._inside_mesh(p)):
             self.cache[key] = -1.0

@@ -32,20 +32,36 @@ CBCT images are not included.
 
 ```
 geometry/
-  measure_variables.py      five measurements (and the index) from two masks
-  containment_check.py      centerline-inside-canal check used during measurement
-  geometry_engine/          measurement functions
+  measure_variables.py        runs all steps for one side and returns the results
+  quality_check/
+    mask_preparation.py       input checks, largest third molar component, canal overlap removal,
+                              canal component used for the centerline
+    qc_flags.py               quality-control flags and the message returned when masks need checking
+  coordinates/
+    conversion.py             reading the masks, voxel grid checks, voxel index <-> mm conversion
+  centerline/
+    minimum_cost_path.py      path through the canal mask (before smoothing)
+    canal_guard.py            tests that keep the centerline inside the canal
+    smooth_centerline.py      smooth (C1) centerline inside the canal
+    arc_length.py             position s along the centerline (0 at the reference point)
+  measurements/
+    minimum_distance.py       minimum distance
+    contact.py                contact faces, contact area, reference point
+    cross_sections.py         canal cross-sections: area and minor-to-major axis ratio
+    stenosis_flattening.py    stenosis and flattening
+    deflection.py             deflection
+    mesh.py                   marching-cubes meshes and triangle areas
 index/
-  score_index.py            index from the five measurements
-  index_parameters.json     fixed parameters (full precision) and cutoff
+  score_index.py              index from the five measurements
+  index_parameters.json       fixed parameters (full precision) and cutoff
 examples/
-  synthetic_example.csv     synthetic input (not patient data)
-  synthetic_expected.csv    expected output of score_index.py for that input
+  synthetic_example.csv       synthetic input (not patient data)
+  synthetic_expected.csv      expected output of score_index.py for that input
 ```
 
 ## Installation
 
-Tested with Python 3.11.
+Developed with Python 3.11 and the package versions in `requirements.txt`.
 
 ```
 pip install -r requirements.txt
@@ -73,12 +89,14 @@ the paper). These steps are not part of this code.
 ## Measuring the five variables
 
 ```
-python geometry/measure_variables.py --tooth third_molar.nii.gz --lumen canal.nii.gz --output result_folder
+python geometry/measure_variables.py --tooth third_molar.nii.gz --canal canal.nii.gz --output result.json
 ```
 
-`--tooth-label` and `--lumen-label` select the mask labels (default 1). The output folder must
-not exist yet. `result.json` in the output folder contains the five measurements, quality-control
-flags, and, when all checks pass (`qc_pass`), the index and the classification.
+`--tooth-label` and `--canal-label` select the mask labels (default 1); `--output` is optional
+and must be a new file. The results are printed as JSON and contain the five measurements, the
+quality check (`qc_pass`, `qc_message`, `qc_reasons`), and, when the quality check
+passes, `index`, `z`, and `positive` (index ≥ 0.54). From Python, `measure()` in
+`measure_variables.py` returns the same dictionary.
 
 | Measurement | Column | Unit | Definition |
 |---|---|---|---|
@@ -92,6 +110,23 @@ Stenosis and flattening are measured on cross-sections cut every 0.3 mm perpendi
 centerline (median of 5 consecutive sections). Expected values come from reference segments
 5–10 mm beyond each end of the contact segment, and the reduction is searched within the contact
 segment extended by 5 mm on each side. The full definitions are given in Appendix Methods.
+
+### Quality check
+
+The canal component that touches (or is closest to) the third molar is used for the centerline.
+If this component does not extend far enough along the centerline, for example because the canal
+mask is discontinuous around the third molar, the measurements cannot be calculated as defined.
+The side then fails the quality check when
+
+- the centerline does not extend 8 mm on both sides of the reference point (deflection window),
+- the reference segments do not contain enough cross-sections to obtain the expected area or axis ratio,
+- the expected axis ratio exceeds 1 in the search segment, or
+- canal cross-sections around the third molar cannot be calculated or do not contain the centerline.
+
+The measurement also stops if a mask is empty, no third molar voxels remain after removing the
+canal overlap, or a centerline inside the canal cannot be built. In all these cases the index is
+not calculated, `qc_message` asks for the third molar and canal masks to be checked and corrected,
+and `qc_reasons` lists the reasons.
 
 ## Calculating the index
 
